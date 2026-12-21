@@ -2,15 +2,15 @@
 Handoffs 主 Agent
 一个 Agent + 中间件实现整个旅行规划流程
 """
+from app.tools.mcp_tools import get_all_mcp_tools
+from app.tools.router_query import query_destination_info
+from app.tools.transport_query import query_transport_options
 from langchain.agents import create_agent
 from app.config import settings
 from app.core.state import TravelState
 from app.core.checkpointer import get_checkpointer
 from langchain_openai import ChatOpenAI
 from app.core.middleware import create_step_config_middleware
-from app.tools.rag_tools import get_rag_tools
-from app.tools.router_query import query_destination_info
-from app.tools.transport_query import query_transport_options
 from app.tools.state_transition import (
     record_requirement_tool,
     select_destination_tool,
@@ -23,7 +23,7 @@ from app.tools.state_transition import (
     ALL_ROLLBACK_TOOLS
 )
 from app.utils.logger import app_logger
-
+from langgraph.checkpoint.memory import MemorySaver
 
 # ============== 初始化 LLM ==============
 
@@ -49,17 +49,15 @@ async def create_travel_agent():
         编译好的 Agent（可直接调用）
     """
 
-    app_logger.info("创建 Travel Agent...")
+    app_logger.info("创建 Travel Agent（带审批）...")
 
     llm = get_llm()
+    all_mcp_tools = await get_all_mcp_tools()
 
-    step_config_middleware = create_step_config_middleware()
+    # 异步创建中间件（预加载配置）
+    step_config_middleware = await create_step_config_middleware()
 
-    # 注册可执行工具，中间件按当前阶段决定哪些工具对模型可见。
     all_tools = [
-        query_destination_info,
-        query_transport_options,
-        *get_rag_tools(),
         record_requirement_tool,
         select_destination_tool,
         select_transport_tool,
@@ -69,18 +67,19 @@ async def create_travel_agent():
         summarize_budget_tool,
         generate_order_tool,
         *ALL_ROLLBACK_TOOLS,
+        query_destination_info,
+        query_transport_options,
+        *all_mcp_tools,
     ]
-
-    checkpointer = await get_checkpointer()
 
     agent = create_agent(
         model=llm,
         tools=all_tools,
         state_schema=TravelState,
         middleware=[step_config_middleware],  # 使用预加载的中间件
-        checkpointer=checkpointer,
+        checkpointer=MemorySaver(),
     )
 
-    app_logger.info("✅ Travel Agent 创建完成")
+    app_logger.info("✅ Travel Agent（带审批）创建完成")
 
     return agent

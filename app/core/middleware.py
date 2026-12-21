@@ -1,6 +1,10 @@
+# !/usr/bin/env python
+# -*- coding: utf-8 -*-
 """
-全局中间件
-动态配置 Agent 行为
+@Time    : 2026/1/6 14:24
+@Author  : GGBOND
+@File    : middleware.py
+@Software: PyCharm
 """
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from typing import Callable
@@ -21,6 +25,7 @@ class StepConfigMiddleware(AgentMiddleware):
             step_config: 预加载的步骤配置字典
         """
         self._step_config = step_config
+
 
     async def awrap_model_call(
             self,
@@ -44,34 +49,26 @@ class StepConfigMiddleware(AgentMiddleware):
 
         # ========== 验证前置依赖 ==========
         for required_field in step_config["requires"]:
-            # requires里面存的代表需要的一些参数，在TravelState里面
             if required_field not in state or state[required_field] is None:
                 error_msg = f"步骤 {current_step} 需要完整状态: {required_field} 未设置"
                 app_logger.error(f"❌ {error_msg}")
-                app_logger.error(f"当前状态: {list(state.keys())}")
                 raise ValueError(error_msg)
 
         # ========== 动态填充提示词变量 ==========
-        # 使用 state 字段替换提示词中的占位符
-        try:
-            system_prompt = step_config["prompt"].format(**state)
-        except KeyError as e:
-            app_logger.warning(f"⚠️ 提示词变量缺失: {e}，使用原始模板")
-            system_prompt = step_config["prompt"]
+        system_prompt = step_config["prompt"].format_map(state)
 
-        # ========== 注入配置 ==========
+        # === 执行配置注入 ===
         modified_request = request.override(
             system_prompt=system_prompt,
             tools=step_config["tools"]
         )
 
-        app_logger.info(f"✅ 已注入步骤配置: {len(step_config['tools'])} 个工具")
+        app_logger.info(f"✅已注入步骤配置: {len(step_config['tools'])} 个工具")
 
-        # 传递给 LLM
         return await handler(modified_request)
 
 
-def create_step_config_middleware() -> StepConfigMiddleware:
+async def create_step_config_middleware() -> StepConfigMiddleware:
     """
     工厂函数：创建步骤配置中间件
 
@@ -80,8 +77,5 @@ def create_step_config_middleware() -> StepConfigMiddleware:
     """
     from app.agents.handoffs.step_config import get_step_config
 
-    step_config = get_step_config()
-
-    app_logger.info("✅ StepConfigMiddleware 创建完成")
-
+    step_config = await get_step_config()
     return StepConfigMiddleware(step_config)
