@@ -1,14 +1,8 @@
-# !/usr/bin/env python
-# -*- coding: utf-8 -*-
-"""
-@Time    : 2026/1/6 14:24
-@Author  : GGBOND
-@File    : middleware.py
-@Software: PyCharm
-"""
+from jinja2 import Template
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
-from typing import Callable
+from typing import Callable, Any
 from app.core.state import TravelState
+from app.core.store import get_user_memory_service
 from app.utils.logger import app_logger
 
 
@@ -26,7 +20,6 @@ class StepConfigMiddleware(AgentMiddleware):
         """
         self._step_config = step_config
 
-
     async def awrap_model_call(
             self,
             request: ModelRequest,
@@ -37,9 +30,12 @@ class StepConfigMiddleware(AgentMiddleware):
         """
         # 获取当前步骤
         state: TravelState = request.state
+        state_dict = dict(state) if hasattr(state, "items") else {}
         current_step = state.get("current_step", "requirement_collection")
+        user_id = state.get("user_id")
 
-        app_logger.info(f"当前步骤: {current_step}")
+        app_logger.info(f"📋 用户ID: {user_id}")
+        app_logger.info(f"📍 当前步骤: {current_step}")
 
         if current_step not in self._step_config:
             app_logger.error(f"❌ 未知步骤: {current_step}")
@@ -54,16 +50,42 @@ class StepConfigMiddleware(AgentMiddleware):
                 app_logger.error(f"❌ {error_msg}")
                 raise ValueError(error_msg)
 
-        # ========== 动态填充提示词变量 ==========
-        system_prompt = step_config["prompt"].format_map(state)
+        # ========== 🔑 核心：注入长期记忆 ==========
+        memory_prompt = ""
+        if user_id:
+            try:
+                service = await get_user_memory_service()
+                memory_prompt = await service.format_memory_for_prompt(user_id)
+                if memory_prompt:
+                    app_logger.info(f"💾 已加载用户长期记忆: {user_id}")
+                else:
+                    app_logger.info(f"📝 用户首次使用，暂无历史记忆: {user_id}")
+            except Exception as e:
+                app_logger.warning(f"⚠️ 加载长期记忆失败: {e}")
 
-        # === 执行配置注入 ===
+        # ========== 动态填充提示词变量 ==========
+        try:
+            state_dict["user_memory"] = memory_prompt  # 将记忆注入到模板变量
+            template = Template(step_config["prompt"])
+            system_prompt = template.render(**state_dict)
+            #**state_dict 的作用：这里的 ** 是 Python 的解包操作，
+            #它告诉 Jinja2：“把这个字典里的所有 Key 都当作变量名，Value 都当作变量值去替换模板里的内容。”
+
+            # 如果有长期记忆，追加到提示词末尾
+            if memory_prompt:
+                system_prompt = f"{system_prompt}\n\n{memory_prompt}"
+
+        except KeyError as e:
+            app_logger.warning(f"⚠️ 提示词变量缺失: {e}, 使用原始模板")
+            system_prompt = step_config["prompt"]
+
+        # ========== 注入配置 ==========
         modified_request = request.override(
             system_prompt=system_prompt,
             tools=step_config["tools"]
         )
 
-        app_logger.info(f"✅已注入步骤配置: {len(step_config['tools'])} 个工具")
+        app_logger.info(f"✅ 已注入步骤配置: {len(step_config['tools'])} 个工具")
 
         return await handler(modified_request)
 
